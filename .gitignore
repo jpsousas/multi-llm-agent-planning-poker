@@ -228,3 +228,4 @@ results/*.jsonl
 results/latex/*
 results/analysis/*.csv
 results/metrics.csv
+results/h6/*
