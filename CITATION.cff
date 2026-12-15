@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+title: "MASPE: Estimador Multiagente Baseado em LLM para Estimativa de Esforço em Engenharia de Software"
+message: "Se você utilizar este software ou suas especificações de prompt, por favor cite-o conforme os metadados abaixo."
+type: software
+authors:
+  - family-names: "Mendes Costa de Sousa"
+    given-names: "João Pedro"
+    affiliation: "Universidade Federal de Santa Maria (UFSM)"
+version: "0.0.2"
+date-released: "2026-12-15"
+repository-code: "https://github.com/jpsousas/multi-llm-agent-planning-poker"
+keywords:
+  - "Software Task Effort Estimation"
+  - "Planning Poker"
+  - "Multi-Agent Systems"
+  - "Large Language Models"
+  - "Story Points"
