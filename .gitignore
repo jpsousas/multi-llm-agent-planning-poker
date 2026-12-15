@@ -226,5 +226,9 @@ results/transcripts/SIS-ASTROS/*/*.md
 results/*.json
 results/*.jsonl
 results/latex/*
-results/analysis/*.csv
+results/analysis/*
 results/metrics.csv
+results/h6/*
+docs/diagramas/*
+docs/latex/*
+docs/*

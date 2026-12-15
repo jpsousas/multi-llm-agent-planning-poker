@@ -360,7 +360,39 @@ def analisar_rq2_1_h2(df: pd.DataFrame) -> dict:
 # 5. RQ2.2 / H3 — BASELINE DE APRENDIZADO DE MÁQUINA
 # ==============================================================================
 
-ROSSI_PUBLICADO = {"MAE": 3.83, "PRED(25)": 35.92, "fonte": "Rossi (2026), Tabelas 4/5 — outro conjunto de teste"}
+ROSSI_PUBLICADO = {
+    # Rossi (2026), SIS-ASTROS (projeto de P&D, em horas). Os valores antigos (3,83 e 35,92%)
+    # eram do projeto GDB. O PRED(25) do modelo no SIS-ASTROS não foi publicado.
+    "MAE": 7.79, "RMSE": 14.20, "n_teste": 228, "PRED(25)": None,
+    "MAE_pareado": 7.86, "MAE_especialistas_pareado": 6.27, "n_pareado": 152,
+    "alvo": "Time Spent (horas)",
+    "fonte": "Rossi (2026), Tabela 5 e Resumo — SIS-ASTROS, outro conjunto de teste",
+}
+
+
+def comparar_com_humano(d: pd.DataFrame) -> dict:
+    """
+    MASPE e estimativa da equipe (ground truth), ambos medidos contra o esforço real
+    (Time Spent, 1 SP = 1 h). É a mesma régua que Rossi (2026) usou para comparar o
+    modelo dele com os especialistas, o que permite uma comparação relativa entre trabalhos.
+    """
+    if "esforco_real_horas" not in d:
+        return {"status": "sem_time_spent"}
+    ts = pd.to_numeric(d["esforco_real_horas"], errors="coerce")
+    ok = (ts > 0).to_numpy()
+    if not ok.any():
+        return {"status": "sem_time_spent"}
+    t = ts.to_numpy(dtype=float)[ok]
+    p_maspe = d["predito"].astype(float).to_numpy()[ok]
+    p_equipe = d["ground_truth"].astype(float).to_numpy()[ok]
+    e_maspe, e_equipe = np.abs(p_maspe - t), np.abs(p_equipe - t)
+    return {
+        "n": int(ok.sum()),
+        "MASPE": metricas(t, p_maspe),
+        "Equipe": metricas(t, p_equipe),
+        "razao_MAE_MASPE_sobre_equipe": float(e_maspe.mean() / e_equipe.mean()) if e_equipe.mean() else float("nan"),
+        "teste_MASPE_vs_equipe": comparar(e_maspe, e_equipe, "MASPE", "Equipe"),
+    }
 
 
 def analisar_rq2_2_h3(df: pd.DataFrame, caminho_baseline: Optional[str] = None,
@@ -377,6 +409,7 @@ def analisar_rq2_2_h3(df: pd.DataFrame, caminho_baseline: Optional[str] = None,
             "status": "nao_pareado",
             "aviso": "Sem predições do baseline por issue: H3 não pode ser testada estatisticamente.",
             "MASPE": metricas(d["ground_truth"].astype(float), d["predito"].astype(float)),
+            "Contra_TimeSpent": comparar_com_humano(d),
             "Rossi_publicado": ROSSI_PUBLICADO,
         }
     base = pd.read_csv(caminho_baseline, dtype=str)
@@ -546,6 +579,15 @@ def dispersao_por_rodada(row) -> Dict[int, Tuple[float, int]]:
 
 
 def analisar_rq4_h5(df: pd.DataFrame, condicao: str = COND_SIM_ESP) -> dict:
+    """
+    RQ4/H5, como descrito no método:
+      1. σ_t dos lances em cada rodada, número de rodadas e motivo de encerramento por sessão;
+      2. curva de σ_t por rodada, apenas DESCRITIVA (viés de sobrevivência: só as sessões
+         sem consenso chegam às rodadas seguintes);
+      3. teste da hipótese: σ_t de rodadas consecutivas (R1->R2, R2->R3), PAREADO nas sessões
+         que chegaram à rodada seguinte, por Wilcoxon + Â12 (Â12 < 0,50 = redução), com a
+         proporção de sessões em que a dispersão diminuiu, ficou igual ou aumentou.
+    """
     d = por_condicao(df, condicao)
     if d.empty:
         return {"status": "sem_dados", "condicao": condicao}
@@ -584,12 +626,7 @@ def analisar_rq4_h5(df: pd.DataFrame, condicao: str = COND_SIM_ESP) -> dict:
         })
         transicoes[rotulo] = t
 
-    # Progressividade nos itens com debate: σ_t nunca aumenta e termina menor que na R1
     com_debate = [v for v in disp.values() if len(v) >= 2]
-    progressivo = [
-        all(v[r_seg][0] <= v[r][0] for r, r_seg in zip(sorted(v), sorted(v)[1:])) and v[max(v)][0] < v[1][0]
-        for v in com_debate
-    ]
 
     return {
         "condicao": condicao,
@@ -601,7 +638,6 @@ def analisar_rq4_h5(df: pd.DataFrame, condicao: str = COND_SIM_ESP) -> dict:
         "curva_sigma": curva,
         "transicoes_sigma": transicoes,
         "n_itens_com_debate": len(com_debate),
-        "pct_itens_com_debate_sigma_progressivamente_menor": float(np.mean(progressivo) * 100) if progressivo else float("nan"),
         "nota_A12": "Nas transições, A = σ da rodada seguinte, B = σ da anterior: Â12 < 0,50 indica redução da dispersão.",
     }
 
@@ -790,6 +826,140 @@ def analisar_erros_vs_esforco(df: pd.DataFrame, condicao: str = COND_SIM_ESP) ->
 # 10. RELATÓRIO E TABELA LATEX
 # ==============================================================================
 
+
+# ==============================================================================
+# CUSTO COMPUTACIONAL: tempo de inferência e tokens
+# ==============================================================================
+# O runner pode gravar tempo e tokens com nomes diferentes. As listas abaixo cobrem os
+# nomes mais comuns; se o seu JSONL usar outro, acrescente-o aqui. A função procura
+# primeiro em cada estimativa (uma chamada ao LLM) e, se não achar, no nível da sessão.
+
+CHAVES_TEMPO_S = ["latencia_s", "tempo_s", "duracao_s", "tempo_inferencia_s", "tempo_resposta_s",
+                  "elapsed_s", "latency_s", "duration_s", "tempo_total_s", "duracao_total_s",
+                  "tempo_execucao_s"]
+CHAVES_TEMPO_MS = ["latencia_ms", "tempo_ms", "duracao_ms", "elapsed_ms", "latency_ms",
+                   "duration_ms", "tempo_total_ms", "duracao_total_ms"]
+CHAVES_TOKENS_IN = ["tokens_entrada", "tokens_input", "input_tokens", "prompt_tokens",
+                    "tokens_prompt", "n_tokens_entrada"]
+CHAVES_TOKENS_OUT = ["tokens_saida", "tokens_output", "output_tokens", "completion_tokens",
+                     "tokens_completion", "n_tokens_saida"]
+SUBDICTS_TOKENS = ["usage", "uso", "tokens", "uso_tokens"]
+
+
+def _numero(v) -> Optional[float]:
+    try:
+        x = float(v)
+        return x if np.isfinite(x) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _tempo_s(obj: dict) -> Optional[float]:
+    for k in CHAVES_TEMPO_S:
+        if k in obj and _numero(obj[k]) is not None:
+            return _numero(obj[k])
+    for k in CHAVES_TEMPO_MS:
+        if k in obj and _numero(obj[k]) is not None:
+            return _numero(obj[k]) / 1000.0
+    return None
+
+
+def _tokens(obj: dict, chaves: List[str]) -> Optional[float]:
+    fontes = [obj] + [obj[k] for k in SUBDICTS_TOKENS if isinstance(obj.get(k), dict)]
+    for fonte in fontes:
+        for k in chaves:
+            if k in fonte and _numero(fonte[k]) is not None:
+                return _numero(fonte[k])
+    return None
+
+
+def _somar(row: pd.Series, extrair) -> Tuple[Optional[float], str]:
+    """Soma por estimativa; se nenhuma estimativa tiver o campo, usa o nível da sessão."""
+    valores = [extrair(e) for e in (row.get("estimativas") or []) if isinstance(e, dict)]
+    valores = [v for v in valores if v is not None]
+    if valores:
+        return float(sum(valores)), "estimativas"
+    v = extrair(row.to_dict())
+    return (v, "sessao") if v is not None else (None, "ausente")
+
+
+def custo_computacional(df: pd.DataFrame) -> dict:
+    """
+    Tempo total de inferência e tokens de entrada/saída por condição, com médias por issue.
+    Considera só as sessões válidas (o carregamento ignora *__falhas.jsonl), então o custo
+    de tentativas que falharam não entra.
+    """
+    res: dict = {}
+    tot = {"n_issues": 0, "n_chamadas": 0, "tempo_s": 0.0, "tokens_in": 0.0, "tokens_out": 0.0,
+           "n_tempo": 0, "n_in": 0, "n_out": 0}
+    for c in CONDICOES:
+        d = por_condicao(df, c)
+        if d.empty:
+            continue
+        tempos, t_in, t_out, fontes, chamadas = [], [], [], set(), 0
+        for _, row in d.iterrows():
+            chamadas += len(row.get("estimativas") or [])
+            for lista, extrair in ((tempos, _tempo_s),
+                                   (t_in, lambda o: _tokens(o, CHAVES_TOKENS_IN)),
+                                   (t_out, lambda o: _tokens(o, CHAVES_TOKENS_OUT))):
+                v, fonte = _somar(row, extrair)
+                if v is not None:
+                    lista.append(v)
+                    fontes.add(fonte)
+        n = len(d)
+        def _resumo(lista):
+            return (float(sum(lista)), float(sum(lista) / len(lista))) if lista else (None, None)
+        tempo_total, tempo_medio = _resumo(tempos)
+        in_total, in_medio = _resumo(t_in)
+        out_total, out_medio = _resumo(t_out)
+        res[c] = {
+            "n_issues": n, "n_chamadas_llm": chamadas, "chamadas_por_issue": chamadas / n,
+            "issues_com_tempo": len(tempos), "issues_com_tokens": len(t_in),
+            "tempo_total_s": tempo_total, "tempo_total_h": tempo_total / 3600 if tempo_total is not None else None,
+            "tempo_medio_por_issue_s": tempo_medio,
+            "tokens_entrada_total": in_total, "tokens_entrada_medio_por_issue": in_medio,
+            "tokens_saida_total": out_total, "tokens_saida_medio_por_issue": out_medio,
+            "fonte_dos_campos": sorted(fontes) or ["ausente"],
+        }
+        tot["n_issues"] += n
+        tot["n_chamadas"] += chamadas
+        for chave, valor, cont, n_med in (("tempo_s", tempo_total, "n_tempo", len(tempos)),
+                                          ("tokens_in", in_total, "n_in", len(t_in)),
+                                          ("tokens_out", out_total, "n_out", len(t_out))):
+            if valor is not None:
+                tot[chave] += valor
+                tot[cont] += n_med
+    if not res:
+        return {"status": "sem_dados"}
+    n = tot["n_issues"]
+    # As médias do total dividem pelo número de issues que TÊM o campo (uma condição sem
+    # registro de tokens não puxa a média para baixo).
+    def _med(chave, cont):
+        return tot[chave] / tot[cont] if tot[cont] else None
+    res["total"] = {
+        "n_issues": n, "n_chamadas_llm": tot["n_chamadas"], "chamadas_por_issue": tot["n_chamadas"] / n,
+        "tempo_total_s": tot["tempo_s"] if tot["n_tempo"] else None,
+        "tempo_total_h": tot["tempo_s"] / 3600 if tot["n_tempo"] else None,
+        "tempo_medio_por_issue_s": _med("tempo_s", "n_tempo"),
+        "tokens_entrada_total": tot["tokens_in"] if tot["n_in"] else None,
+        "tokens_entrada_medio_por_issue": _med("tokens_in", "n_in"),
+        "tokens_saida_total": tot["tokens_out"] if tot["n_out"] else None,
+        "tokens_saida_medio_por_issue": _med("tokens_out", "n_out"),
+        "issues_com_tempo": tot["n_tempo"], "issues_com_tokens": tot["n_in"],
+    }
+    if not (tot["n_tempo"] or tot["n_in"] or tot["n_out"]):
+        exemplo = df.iloc[0]
+        est = (exemplo.get("estimativas") or [{}])[0]
+        res["aviso"] = ("Nenhum campo de tempo ou de tokens reconhecido. Campos da sessão: "
+                        f"{sorted(k for k in exemplo.index)}; campos de uma estimativa: "
+                        f"{sorted(est.keys()) if isinstance(est, dict) else []}. "
+                        "Acrescente o nome certo em CHAVES_TEMPO_S / CHAVES_TOKENS_IN / CHAVES_TOKENS_OUT.")
+        print("[AVISO]", res["aviso"])
+    parciais = [c for c in CONDICOES if c in res and res[c]["issues_com_tokens"] < res[c]["n_issues"]]
+    if parciais and (tot["n_in"] or tot["n_out"]):
+        print(f"[AVISO] Tokens ausentes em parte das issues de: {parciais}. O total só soma o que foi registrado.")
+    return res
+
 ROTULOS_CONDICAO = {
     COND_SIM_ESP: "Simultâneo especializado",
     COND_SEQ_ESP: "Sequencial especializado",
@@ -841,11 +1011,11 @@ def _linha(*celulas: str) -> str:
 
 
 def _paineis(grupos: List[Tuple[str, List[str]]], n_colunas: int) -> List[str]:
-    """Blocos de linhas com um subtítulo em itálico, separados por \\midrule."""
+    """Blocos de linhas com um subtítulo em itálico, separados por espaço (\\addlinespace), sem linha interna (ABNT)."""
     corpo: List[str] = []
     for titulo, linhas in grupos:
         if corpo:
-            corpo.append("    \\midrule")
+            corpo.append("    \\addlinespace")
         corpo.append(f"    \\multicolumn{{{n_colunas}}}{{l}}{{\\textit{{{titulo}}}}} \\\\")
         corpo += linhas
     return corpo
@@ -860,11 +1030,17 @@ def _celulas_teste(t: dict, chave_p: str = "Wilcoxon_p") -> List[str]:
             MAGNITUDES_LATEX.get(t.get("A12_magnitude"), t.get("A12_magnitude", "---"))]
 
 
-def _tabela_latex(legenda: str, rotulo: str, colunas: str, cabecalho: List[str], corpo: List[str]) -> str:
+FONTE_TABELAS = "O autor (2026)."
+
+
+def _tabela_latex(legenda: str, rotulo: str, colunas: str, cabecalho: List[str], corpo: List[str],
+                  tabcolsep: str = "4pt") -> str:
+    """Tabela no padrão ABNT: linhas só no topo, abaixo do cabeçalho e no fechamento, com fonte."""
     return "\n".join([
         "\\begin{table}[htbp]",
         "  \\centering",
-        "  \\small",
+        "  \\footnotesize",
+        f"  \\setlength{{\\tabcolsep}}{{{tabcolsep}}}",
         f"  \\caption{{{legenda}}}",
         f"  \\label{{tab:{rotulo}}}",
         f"  \\begin{{tabular}}{{{colunas}}}",
@@ -874,27 +1050,38 @@ def _tabela_latex(legenda: str, rotulo: str, colunas: str, cabecalho: List[str],
         *corpo,
         "    \\bottomrule",
         "  \\end{tabular}",
+        f"  \\fonte{{{FONTE_TABELAS}}}",
         "\\end{table}",
     ])
 
 
+def _fmt_vies(v) -> str:
+    """Viés médio com sinal explícito: + superestima, − subestima."""
+    texto = _fmt(v)
+    if texto == "---":
+        return texto
+    return ("+" if v > 0 else "") + texto.replace("-", "$-$")
+
+
 def gerar_tabela_latex_rq1(res: dict) -> str:
-    """Tabela da RQ1/H1 com a nota de leitura do Â12 na legenda."""
+    """Tabela da RQ1/H1 com o viés médio e a nota de leitura do Â12 na legenda."""
     if "Consenso" not in res:
         return "% Sem dados para a RQ1"
-    corpo = [_linha(*[f"\\textbf{{{c}}}" for c in ["Consenso", *_celulas_metricas(res["Consenso"])]], *SEM_TESTE)]
+    m_c = res["Consenso"]
+    corpo = [_linha(*[f"\\textbf{{{c}}}" for c in ["Consenso", *_celulas_metricas(m_c), _fmt_vies(m_c["vies_medio"])]],
+                    *SEM_TESTE)]
     for nome, comp in res["Comparacoes"].items():
         rotulo = (nome.replace("Individual_R1[", "Lance individual R1 (").replace("]", ")")
-                  .replace("Mediana_R1", "Mediana dos lances R1"))
-        corpo.append(_linha(rotulo, *_celulas_metricas(comp["metricas"]),
+                  .replace("Mediana_R1", "Mediana dos lances R1").replace("(qa)", "(QA)"))
+        corpo.append(_linha(rotulo, *_celulas_metricas(comp["metricas"]), _fmt_vies(comp["metricas"]["vies_medio"]),
                             *_celulas_teste(comp["teste_erro_absoluto"], "Wilcoxon_p_Holm")))
     return _tabela_latex(
         "RQ1/H1: consenso multiagente vs. lances individuais e agregação inicial. "
-        "Nota: como a variável analisada é o erro absoluto (onde menor é melhor), valores de "
-        "$\\hat{A}_{12} < 0{,}50$ indicam a superioridade estatística do consenso "
-        "(probabilidade de apresentar erro menor que a abordagem comparada).",
-        "resultado_rq1", "lccccccc",
-        ["Abordagem", "MAE", "MdAE", "PRED(25)", "$r_s$", "$p$ (Holm)", "$\\hat{A}_{12}$", "Magnitude"],
+        "Como a variável analisada é o erro absoluto, valores de "
+        "$\\hat{A}_{12} < 0{,}50$ indicariam que o consenso tende a errar menos que a abordagem comparada. "
+        "Viés = média de (predito $-$ estimativa da equipe), em horas: positivo indica superestimação.",
+        "resultado_rq1", "lcccccccc",
+        ["Abordagem", "MAE", "MdAE", "PRED(25)", "$r_s$", "Viés", "$p$ (Holm)", "$\\hat{A}_{12}$", "Magnitude"],
         corpo,
     )
 
@@ -913,8 +1100,8 @@ def gerar_tabela_latex_h2(res: dict) -> str:
     if not grupos:
         return "% Sem dados para a RQ2.1"
     return _tabela_latex(
-        "RQ2.1/H2: agentes especializados vs. neutros, nas mesmas issues. O teste compara o erro "
-        "absoluto; $\\hat{A}_{12} < 0{,}50$ indica que o especializado tende a errar menos que o neutro.",
+        "RQ2.1/H2: agentes especializados vs. neutros, nas mesmas \\textit{issues}. O teste compara o erro "
+        "absoluto; $\\hat{A}_{12} < 0{,}50$ indicaria que o especializado tende a errar menos que o neutro.",
         "resultado_rq2_1_h2", "lccccccc",
         ["Condição", "MAE", "MdAE", "PRED(25)", "$r_s$", "$p$", "$\\hat{A}_{12}$", "Magnitude"],
         _paineis(grupos, 8),
@@ -932,14 +1119,33 @@ def gerar_tabela_latex_h3(res: dict) -> str:
              _linha("SBERT+LightGBM", *_celulas_metricas(res["SBERT_LightGBM"]), *SEM_TESTE)],
         )
     if res.get("status") == "nao_pareado":
-        rossi = res["Rossi_publicado"]
+        rossi, ts = res["Rossi_publicado"], res.get("Contra_TimeSpent", {})
+        def _l(nome, n, m):
+            return _linha(nome, _fmt_int(n), _fmt(m["MAE"]), _fmt(m["MdAE"]), _fmt_pct(m["PRED(25)"]), _fmt(m["Spearman_rs"], 3))
+        def _publicado(nome, n, mae_v):
+            return _linha(nome, _fmt_int(n), _fmt(mae_v), "---", "---", "---")
+        grupos = [("Alvo: estimativa da equipe (Time Estimate)",
+                   [_l("MASPE", res["MASPE"]["n"], res["MASPE"])])]
+        alvo_ts = []
+        nota_teste = ""
+        if ts.get("n"):
+            alvo_ts += [_l("MASPE", ts["n"], ts["MASPE"]), _l("Estimativa da equipe", ts["n"], ts["Equipe"])]
+            t = ts["teste_MASPE_vs_equipe"]
+            p_txt = _fmt_p(t.get('Wilcoxon_p')).replace("$", "")
+            p_txt = "< " + p_txt[1:] if p_txt.startswith("<") else "= " + p_txt
+            nota_teste = (f" Contra o esforço real, a razão entre os MAE do MASPE e da equipe é "
+                          f"{_fmt(ts['razao_MAE_MASPE_sobre_equipe'])} ($p {p_txt}$, $\\hat{{A}}_{{12}} = {_fmt(t.get('A12'))}$);")
+        alvo_ts += [_publicado("SBERT+LightGBM (publicado)", rossi["n_teste"], rossi["MAE"]),
+                    _publicado("SBERT+LightGBM (publicado, subconjunto pareado)", rossi["n_pareado"], rossi["MAE_pareado"]),
+                    _publicado("Especialistas (publicado, subconjunto pareado)", rossi["n_pareado"], rossi["MAE_especialistas_pareado"])]
+        grupos.append(("Alvo: esforço real (Time Spent, 1 SP = 1 h)", alvo_ts))
         return _tabela_latex(
-            "RQ2.2/H3: consenso especializado vs. valores publicados de SBERT+LightGBM (Rossi, 2026), "
-            "obtidos em outro conjunto de teste. Comparação apenas descritiva: sem as predições do "
-            "baseline por issue, H3 não pode ser testada estatisticamente.",
-            "resultado_rq2_2_h3", "lccccccc", colunas,
-            [_linha("MASPE", *_celulas_metricas(res["MASPE"]), *SEM_TESTE),
-             _linha("SBERT+LightGBM (publicado)", _fmt(rossi["MAE"]), "---", _fmt_pct(rossi["PRED(25)"]), "---", *SEM_TESTE)],
+            "RQ2.2/H3: MASPE (simultâneo especializado) e valores publicados de SBERT+LightGBM para o "
+            "SIS-ASTROS \\cite{rossi2026metodo}. Comparação descritiva: os conjuntos de teste não coincidem e o "
+            "\\textit{baseline} recebe a estimativa humana como entrada." + nota_teste +
+            " a razão publicada entre o \\textit{baseline} e os especialistas é 7{,}86/6{,}27 = 1{,}25.",
+            "resultado_rq2_2_h3", "lccccc", ["Abordagem", "$n$", "MAE (h)", "MdAE (h)", "PRED(25)", "$r_s$"],
+            _paineis(grupos, 6),
         )
     return "% Sem dados para a RQ2.2"
 
@@ -1023,15 +1229,13 @@ def gerar_tabela_latex_h5_encerramento(res: dict) -> str:
 
     corpo = [_linha(rotulo, *[_encerramento(c, chave) for c in CONDICOES]) for chave, rotulo in categorias]
     corpo += [
-        "    \\midrule",
+        "    \\addlinespace",
         _linha("Taxa de unanimidade", *[_fmt_pct(_campo(res, c, "taxa_unanimidade_pct")) for c in CONDICOES]),
         _linha("Média de rodadas", *[_fmt(_campo(res, c, "rodadas_media")) for c in CONDICOES]),
-        _linha("Itens com debate", *[_fmt_int(_campo(res, c, "n_itens_com_debate")) for c in CONDICOES]),
-        _linha("$\\sigma$ progressivamente menor (itens com debate)",
-               *[_fmt_pct(_campo(res, c, "pct_itens_com_debate_sigma_progressivamente_menor")) for c in CONDICOES]),
+        _linha("Itens com debate (chegaram à R2)", *[_fmt_int(_campo(res, c, "n_itens_com_debate")) for c in CONDICOES]),
     ]
     return _tabela_latex(
-        "RQ4/H5: motivos de encerramento e rodadas, por condição, em número de itens (\\%).",
+        "RQ4/H5: motivos de encerramento e rodadas, por condição, em número de \\textit{issues} (\\%).",
         "resultado_rq4_h5_encerramento", "lcccc", ["Indicador", *CABECALHO_CONDICOES], corpo,
     )
 
@@ -1050,8 +1254,8 @@ def gerar_tabela_latex_h5_curva(res: dict) -> str:
         return "% Sem dados para a curva da RQ4"
     return _tabela_latex(
         "RQ4/H5: dispersão dos lances por rodada. Curva descritiva, com viés de sobrevivência: "
-        "só os itens sem consenso chegam às rodadas seguintes. Para a comparação pareada, ver as "
-        "transições entre rodadas.",
+        "só as \\textit{issues} sem consenso chegam às rodadas seguintes. Para a comparação pareada, ver a "
+        "Tabela~\\ref{tab:resultado_rq4_h5_transicoes}.",
         "resultado_rq4_h5_curva", "lcccc",
         ["Rodada", "Itens", "$\\sigma$ médio", "$\\sigma$ mediano", "Amplitude média (degraus)"],
         _paineis(grupos, 5),
@@ -1072,12 +1276,12 @@ def gerar_tabela_latex_h5_transicoes(res: dict) -> str:
     if not grupos:
         return "% Sem dados para as transições da RQ4"
     return _tabela_latex(
-        "RQ4/H5: variação de $\\sigma$ entre rodadas consecutivas, pareada nos itens que chegaram à "
+        "RQ4/H5: variação de $\\sigma$ entre rodadas consecutivas, pareada nas \\textit{issues} que chegaram à "
         "rodada seguinte. $\\hat{A}_{12} < 0{,}50$ indica redução da dispersão.",
         "resultado_rq4_h5_transicoes", "lccccccccc",
         ["Transição", "Itens", "$\\sigma$ antes", "$\\sigma$ depois", "Diminuiu", "Igual", "Aumentou",
          "$p$", "$\\hat{A}_{12}$", "Magnitude"],
-        _paineis(grupos, 10),
+        _paineis(grupos, 10), tabcolsep="3.5pt",
     )
 
 
@@ -1092,28 +1296,62 @@ def gerar_tabela_latex_erros_time_spent(res: dict) -> str:
         return [_celulas_teste(_campo(res, c, "teste_distancia_time_spent") or {})[indice] for c in CONDICOES]
 
     corpo = [
-        _linha("Acertos exatos", *_valores(_fmt_int, "n_acertos")),
-        _linha("Erros", *_valores(_fmt_int, "n_erros")),
-        _linha("Erros sem Time Spent", *_valores(_fmt_int, "n_erros_sem_time_spent")),
-        _linha("Erros analisados", *_valores(_fmt_int, "n_erros_analisados")),
-        "    \\midrule",
-        _linha("Predito mais próximo", *_valores(_fmt_n_pct, "mais_proximo_do_time_spent", "modelo")),
-        _linha("\\textit{Ground truth} mais próximo", *_valores(_fmt_n_pct, "mais_proximo_do_time_spent", "ground_truth")),
+        _linha("Igual à estimativa da equipe", *_valores(_fmt_int, "n_acertos")),
+        _linha("Diferente da estimativa da equipe", *_valores(_fmt_int, "n_erros")),
+        _linha("Sem Time Spent registrado", *_valores(_fmt_int, "n_erros_sem_time_spent")),
+        _linha("\\textit{Issues} analisadas", *_valores(_fmt_int, "n_erros_analisados")),
+        "    \\addlinespace",
+        _linha("Consenso mais próximo do esforço real", *_valores(_fmt_n_pct, "mais_proximo_do_time_spent", "modelo")),
+        _linha("Estimativa da equipe mais próxima", *_valores(_fmt_n_pct, "mais_proximo_do_time_spent", "ground_truth")),
         _linha("Empate", *_valores(_fmt_n_pct, "mais_proximo_do_time_spent", "empate")),
-        "    \\midrule",
-        _linha("MAE do predito (h)", *_valores(_fmt, "Predito_vs_TimeSpent", "MAE")),
-        _linha("MAE do \\textit{ground truth} (h)", *_valores(_fmt, "GroundTruth_vs_TimeSpent", "MAE")),
-        _linha("MdAE do predito (h)", *_valores(_fmt, "Predito_vs_TimeSpent", "MdAE")),
-        _linha("MdAE do \\textit{ground truth} (h)", *_valores(_fmt, "GroundTruth_vs_TimeSpent", "MdAE")),
+        "    \\addlinespace",
+        _linha("MAE do consenso (h)", *_valores(_fmt, "Predito_vs_TimeSpent", "MAE")),
+        _linha("MAE da estimativa da equipe (h)", *_valores(_fmt, "GroundTruth_vs_TimeSpent", "MAE")),
+        _linha("MdAE do consenso (h)", *_valores(_fmt, "Predito_vs_TimeSpent", "MdAE")),
+        _linha("MdAE da estimativa da equipe (h)", *_valores(_fmt, "GroundTruth_vs_TimeSpent", "MdAE")),
         _linha("$p$", *_teste(0)),
         _linha("$\\hat{A}_{12}$", *_teste(1)),
         _linha("Magnitude", *_teste(2)),
     ]
     return _tabela_latex(
-        "Análise exploratória: distância ao esforço real (Time Spent) nas issues em que o consenso errou, "
-        "considerando 1 SP = 1 h. $\\hat{A}_{12}$ compara as distâncias do predito e do \\textit{ground truth}: "
-        "valores acima de 0{,}50 indicam que o predito tende a ficar mais distante do esforço real.",
+        "Análise exploratória: distância ao esforço real (Time Spent) nas \\textit{issues} em que o consenso "
+        "diferiu da estimativa da equipe, considerando 1 SP = 1 h. $\\hat{A}_{12}$ compara as distâncias do "
+        "consenso e da estimativa da equipe: valores acima de 0{,}50 indicam que o consenso tende a ficar mais "
+        "distante do esforço real.",
         "resultado_erros_time_spent", "lcccc", ["Indicador", *CABECALHO_CONDICOES], corpo,
+    )
+
+
+def _fmt_milhar(v) -> str:
+    return "---" if v is None else f"{v:,.0f}".replace(",", ".")
+
+
+def gerar_tabela_latex_custo(res: dict) -> str:
+    if res.get("status") == "sem_dados":
+        return "% Sem dados de custo computacional"
+    colunas_cond = [c for c in CONDICOES if c in res]
+    cab = [CABECALHO_CONDICOES[CONDICOES.index(c)] for c in colunas_cond] + ["Total"]
+    chaves = colunas_cond + ["total"]
+    def _row(rotulo, f):
+        return _linha(rotulo, *[f(res[k]) for k in chaves])
+    corpo = [
+        _row("Issues", lambda r: _fmt_milhar(r["n_issues"])),
+        _row("Chamadas ao LLM", lambda r: _fmt_milhar(r["n_chamadas_llm"])),
+        _row("Chamadas por issue", lambda r: _fmt(r["chamadas_por_issue"])),
+        "    \\addlinespace",
+        _row("Tempo total (h)", lambda r: _fmt(r["tempo_total_h"])),
+        _row("Tempo médio por issue (s)", lambda r: _fmt(r["tempo_medio_por_issue_s"], 1)),
+        "    \\addlinespace",
+        _row("Tokens de entrada (total)", lambda r: _fmt_milhar(r["tokens_entrada_total"])),
+        _row("Tokens de entrada por issue", lambda r: _fmt_milhar(r["tokens_entrada_medio_por_issue"])),
+        _row("Tokens de saída (total)", lambda r: _fmt_milhar(r["tokens_saida_total"])),
+        _row("Tokens de saída por issue", lambda r: _fmt_milhar(r["tokens_saida_medio_por_issue"])),
+    ]
+    return _tabela_latex(
+        "Custo computacional por condição: tempo de execução e tokens, somados em todas as "
+        "chamadas ao LLM (todas as rodadas e agentes) e divididos pelo número de \\textit{issues}. "
+        "Os tokens de saída incluem o raciocínio interno do modelo. Sessões que falharam não estão incluídas.",
+        "custo_computacional", "l" + "c" * len(cab), ["Indicador", *cab], corpo,
     )
 
 
@@ -1130,6 +1368,7 @@ def gerar_tabelas_latex(relatorio: dict) -> Dict[str, str]:
         "rq4_h5_curva": gerar_tabela_latex_h5_curva(h5),
         "rq4_h5_transicoes": gerar_tabela_latex_h5_transicoes(h5),
         "erros_time_spent": gerar_tabela_latex_erros_time_spent(relatorio["Erros_vs_TimeSpent"]),
+        "custo_computacional": gerar_tabela_latex_custo(relatorio["Custo_computacional"]),
     }
 
 
@@ -1173,6 +1412,7 @@ def gerar_relatorio_completo(
         "RQ3_H4": analisar_rq3_h4(df),
         "RQ4_H5": {c: analisar_rq4_h5(df, c) for c in CONDICOES},
         "Erros_vs_TimeSpent": {c: analisar_erros_vs_esforco(df, c) for c in CONDICOES},
+        "Custo_computacional": custo_computacional(df),
     }
     print(json.dumps(relatorio, indent=2, ensure_ascii=False, default=_serializavel))
 

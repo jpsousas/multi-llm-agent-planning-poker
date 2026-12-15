@@ -33,9 +33,9 @@ o runner confere o contexto do servidor antes de começar e, no Ollama, ajusta-o
 não faz parte do repositório.
 
 - **Ground truth:** coluna `Time Estimate`, em horas (1 SP = 1 h). Só entram issues cujo valor está
-  na escala `1, 2, 3, 5, 8, 13, 21, 34, 55`. Depois da limpeza, são 757 issues.
-- **Split temporal 70/30** por `Created At`: os 529 itens mais antigos formam o **histórico**, que é a
-  base do RAG, e os 228 mais recentes formam o **teste**. O manifesto do split fica em
+  na escala `1, 2, 3, 5, 8, 13, 21, 34, 55`. Depois da limpeza, são 873 issues.
+- **Split temporal 70/30** por `Created At`: os 611 itens mais antigos formam o **histórico**, que é a
+  base do RAG, e os 262 mais recentes formam o **teste**. O manifesto do split fica em
   `results/split_sis_astros.json`.
 - **Desenvolvimento e teste:** as decisões de configuração são calibradas **só dentro do histórico**
   (veja [Fase de desenvolvimento e fase de teste](#fase-de-desenvolvimento-e-fase-de-teste)).
@@ -123,12 +123,12 @@ execução é sequencial.
 
 ### Fase de desenvolvimento e fase de teste
 
-- **`--fase dev`:** os alvos são os últimos 30% do histórico (159 issues) e a base de exemplos são os
-  70% mais antigos dele (370 issues). O bloco de teste **não é lido** nem como exemplo.
+- **`--fase dev`:** os alvos são os últimos 30% do histórico (184 issues) e a base de exemplos são os
+  70% mais antigos dele (427 issues). O bloco de teste **não é lido** nem como exemplo.
   Use para calibrar o modelo de embeddings, k, o limiar de duplicatas, os orçamentos de tokens, a
   limpeza e o prompt. As saídas vão para `results/dev/` e `results/transcripts_dev/`, que o
   `src/analysis.py` não lê.
-- **`--fase teste` (padrão):** os alvos são os 228 itens mais recentes e a base de exemplos é todo o
+- **`--fase teste` (padrão):** os alvos são os 262 itens mais recentes e a base de exemplos é todo o
   histórico. Só deve ser executada depois de congelar a configuração.
 - Cada registro grava a **configuração** usada e o **hash do prompt** (`hash_prompt`), para
   comprovar que a coleta final usou exatamente a configuração congelada.
